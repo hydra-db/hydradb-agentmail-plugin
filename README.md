@@ -65,7 +65,8 @@ package uses `hydradb_agentmail`.
   See [Field mapping](#field-mapping).
 - HydraDB rejects an item whose `additional_metadata` is larger than 1024 bytes.
   If the metadata is too large, the connector shortens the longest address and
-  list fields (`to`, `cc`, `attachments`, ...). The message text is not changed.
+  list fields (`to`, `cc`, `attachments`, ...). A copy of a Message-ID longer
+  than 100 bytes is removed first. The message text is not changed.
 - Set `AGENTMAIL_AFTER` (ISO 8601) to pull only messages after a cutoff.
 - Query with `query_apps: true` (the default) to search this email alongside
   other app sources.

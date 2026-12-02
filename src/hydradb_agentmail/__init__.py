@@ -321,14 +321,18 @@ def _fit_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     """
     Shorten the largest address and list fields until the metadata fits the server cap.
 
-    `provider` is never changed. `message_id` is dropped only when it alone is
-    too long; the item id keeps it. The full message text is still in the item
-    content.
+    `provider` is never changed. A `message_id` longer than MAX_ID_BYTES is
+    kept only when everything fits; otherwise it is dropped first, before any
+    address is cut (the item id is then its hash). The full message text is
+    still in the item content.
 
     arg : meta (dict) - additional_metadata built from one message.
     return : meta (dict) - The same keys, with long values cut ("…" marks a cut string).
     """
     meta = dict(meta)
+    too_big = metadata_size(meta) > MAX_METADATA_BYTES
+    if too_big and len(str(meta.get("message_id", "")).encode("utf-8", "surrogatepass")) > MAX_ID_BYTES:
+        del meta["message_id"]
     while metadata_size(meta) > MAX_METADATA_BYTES:
         candidates = [k for k in _SHRINKABLE if meta[k]]
         if not candidates:
@@ -339,9 +343,6 @@ def _fit_metadata(meta: dict[str, Any]) -> dict[str, Any]:
             meta[key] = value[: len(value) // 2]
         else:
             meta[key] = value[: len(value) // 2] + "…" if len(value) > 3 else ""
-    if metadata_size(meta) > MAX_METADATA_BYTES:
-        # Only a very long message_id is left. The item id keeps the full value.
-        meta = {k: v for k, v in meta.items() if v and k != "message_id"}
     return meta
 
 

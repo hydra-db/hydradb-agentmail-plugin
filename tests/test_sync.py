@@ -165,6 +165,21 @@ def test_metadata_fits_with_a_long_message_id() -> None:
     assert item["additional_metadata"]["provider"] == "agentmail"
 
 
+def test_a_long_message_id_copy_is_dropped_before_addresses_are_cut() -> None:
+    long_id = "a" * 940 + "@example.com"
+    meta = am.message_to_item(msg(1, message_id=f"<{long_id}>", cc=["c@example.com"]))["additional_metadata"]
+    assert "message_id" not in meta
+    assert meta["from"] == "Alice <alice@example.com>"
+    assert meta["to"] == "bob@example.com"
+    assert meta["cc"] == "c@example.com"
+
+
+def test_a_long_message_id_copy_is_kept_when_everything_fits() -> None:
+    long_id = "a" * 300 + "@example.com"
+    meta = am.message_to_item(msg(1, message_id=f"<{long_id}>"))["additional_metadata"]
+    assert meta["message_id"] == long_id
+
+
 def test_long_message_ids_map_to_short_stable_ids_and_keep_reply_links() -> None:
     parent_raw = "p" * 120 + "@example.com"
     parent = am.message_to_item(msg(1, message_id=f"<{parent_raw}>"))
