@@ -27,6 +27,9 @@ MAX_ITEM_CHARS = 8000
 # HydraDB rejects the whole ingest request (HTTP 400) when one item's
 # additional_metadata is larger than this, measured as compact JSON in UTF-8.
 MAX_METADATA_BYTES = 1024
+# HydraDB rejects the whole ingest request when one item id (or relation id)
+# is longer than this, in UTF-8 bytes.
+MAX_ID_BYTES = 100
 MAX_RETRIES = 4
 MAX_RETRY_WAIT = 60.0
 
@@ -249,22 +252,50 @@ def _strip_brackets(value: Any) -> str:
     return str(value or "").strip().strip("<>").strip()
 
 
+def _hash_id(value: str) -> str:
+    """
+    A short stable id: "agentmail-" plus a SHA-256 prefix of the value.
+
+    arg : value (string) - Any text.
+    return : item_id (string) - 42 ASCII characters.
+    """
+    return "agentmail-" + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def _node_id(value: str) -> str:
+    """
+    Use a value as a HydraDB item or relation id, hashing it when it is too long.
+
+    The same value always gives the same id, so a reply's link to its parent
+    still matches the parent's own id.
+
+    arg : value (string) - A message id, parent id or thread node id.
+    return : node_id (string) - The value, or _hash_id(value) when it is longer than MAX_ID_BYTES.
+    """
+    if len(value.encode("utf-8", "surrogatepass")) <= MAX_ID_BYTES:
+        return value
+    return _hash_id(value)
+
+
 def _fallback_id(msg: dict[str, Any]) -> str:
     """
     Build a stable id for a message that has no message_id or id.
 
     The same message gives the same id on every sync, so a re-sync updates the
-    item instead of adding a copy.
+    item instead of adding a copy. The content key is `preview` and `size`,
+    because AgentMail sends both in the message list and in the full message
+    (webhooks), so both paths give the same id. Without a preview, the body
+    text is used, so two messages with the same headers stay separate.
 
     arg : msg (dict) - An AgentMail message object.
     return : item_id (string) - "agentmail-" plus a SHA-256 prefix of the message's fixed fields.
     """
     parts = [
         _as_text(msg.get(k))
-        for k in ("inbox_id", "thread_id", "timestamp", "created_at", "from", "to", "subject")
+        for k in ("inbox_id", "thread_id", "timestamp", "created_at", "from", "to", "subject", "size")
     ]
-    digest = hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "surrogatepass")).hexdigest()
-    return f"agentmail-{digest[:32]}"
+    parts.append(_as_text(msg.get("preview") or msg.get("extracted_text") or msg.get("text")))
+    return _hash_id(json.dumps(parts, ensure_ascii=False))
 
 
 def metadata_size(meta: dict[str, Any]) -> int:
@@ -290,8 +321,9 @@ def _fit_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     """
     Shorten the largest address and list fields until the metadata fits the server cap.
 
-    `provider` and `message_id` are never changed. The full message text is
-    still in the item content.
+    `provider` is never changed. `message_id` is dropped only when it alone is
+    too long; the item id keeps it. The full message text is still in the item
+    content.
 
     arg : meta (dict) - additional_metadata built from one message.
     return : meta (dict) - The same keys, with long values cut ("…" marks a cut string).
@@ -307,6 +339,9 @@ def _fit_metadata(meta: dict[str, Any]) -> dict[str, Any]:
             meta[key] = value[: len(value) // 2]
         else:
             meta[key] = value[: len(value) // 2] + "…" if len(value) > 3 else ""
+    if metadata_size(meta) > MAX_METADATA_BYTES:
+        # Only a very long message_id is left. The item id keeps the full value.
+        meta = {k: v for k, v in meta.items() if v and k != "message_id"}
     return meta
 
 
@@ -317,7 +352,8 @@ def message_to_item(msg: dict[str, Any]) -> dict[str, Any]:
     arg : msg (dict) - An AgentMail message object.
     return : item (dict) - An email app-source item with thread and reply relations.
     """
-    external_id = _strip_brackets(msg.get("message_id") or msg.get("id")) or _fallback_id(msg)
+    message_id = _strip_brackets(msg.get("message_id") or msg.get("id"))
+    external_id = _node_id(message_id) if message_id else _fallback_id(msg)
     inbox_id = str(msg.get("inbox_id") or "")
     thread_id = str(msg.get("thread_id") or "")
     subject = (msg.get("subject") or "").strip()
@@ -330,9 +366,10 @@ def message_to_item(msg: dict[str, Any]) -> dict[str, Any]:
     if len(text) > MAX_ITEM_CHARS:
         text = text[: MAX_ITEM_CHARS - 1] + "…"
 
-    relation_ids = [f"agentmail-thread-{thread_id}"] if thread_id else []
+    relation_ids = [_node_id(f"agentmail-thread-{thread_id}")] if thread_id else []
 
-    parent_id = _strip_brackets(msg.get("in_reply_to"))
+    parent_raw = _strip_brackets(msg.get("in_reply_to"))
+    parent_id = _node_id(parent_raw) if parent_raw else ""
     if parent_id and parent_id != external_id:
         relation_ids.append(parent_id)
 
@@ -346,7 +383,7 @@ def message_to_item(msg: dict[str, Any]) -> dict[str, Any]:
         "additional_metadata": _fit_metadata(
             {
                 "provider": "agentmail",
-                "message_id": external_id,
+                "message_id": message_id or external_id,
                 "from": _as_text(msg.get("from")),
                 "to": _as_text(msg.get("to")),
                 "cc": _as_text(msg.get("cc")),

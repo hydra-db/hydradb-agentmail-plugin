@@ -91,8 +91,8 @@ same id on its own sync, so reply edges connect across incremental runs.
 
 | AgentMail field | HydraDB `app_knowledge` |
 | - | - |
-| `message_id` (RFC Message-ID) | `id` (upsert key, brackets stripped) |
-| no `message_id` and no `id` | `id`: `agentmail-<hash>` of inbox, thread, timestamp, sender, recipients and subject |
+| `message_id` (RFC Message-ID) | `id` (upsert key, brackets stripped; an id longer than 100 bytes becomes `agentmail-<hash>`, and reply links use the same mapping) |
+| no `message_id` and no `id` | `id`: `agentmail-<hash>` of inbox, thread, timestamp, sender, recipients, subject, size and `preview` (or the body when there is no preview) |
 | (constant) | `type: "email"` |
 | `subject` | `title` and first line of `content.text` |
 | `extracted_text` / `text` / `preview` | `content.text` |

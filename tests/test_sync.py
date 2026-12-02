@@ -140,6 +140,43 @@ def test_message_without_message_id_gets_a_stable_id() -> None:
     assert other["id"] != first["id"]
 
 
+def test_messages_without_ids_and_same_headers_stay_separate() -> None:
+    a = msg(1, message_id=None, subject="Invoice paid", preview="Invoice 41 paid", size=100)
+    b = msg(1, message_id=None, subject="Invoice paid", preview="Invoice 42 paid", size=100)
+    assert am.message_to_item(a)["id"] != am.message_to_item(b)["id"]
+
+
+def test_fallback_id_is_the_same_for_the_list_and_the_full_message() -> None:
+    listed = msg(1, message_id=None, extracted_text=None, preview="Invoice 41 paid", size=100)
+    full = msg(1, message_id=None, extracted_text="Invoice 41 paid. Thanks!", text="Invoice 41 paid. Thanks!", preview="Invoice 41 paid", size=100)
+    assert am.message_to_item(listed)["id"] == am.message_to_item(full)["id"]
+
+
+def test_fallback_id_without_preview_uses_the_body() -> None:
+    a = msg(1, message_id=None, extracted_text="Invoice 41 paid")
+    b = msg(1, message_id=None, extracted_text="Invoice 42 paid")
+    assert am.message_to_item(a)["id"] != am.message_to_item(b)["id"]
+
+
+def test_metadata_fits_with_a_long_message_id() -> None:
+    long_id = "a" * 940 + "@example.com"
+    item = am.message_to_item(msg(1, message_id=f"<{long_id}>", cc=[f"cc{i}@example.com" for i in range(20)]))
+    assert am.metadata_size(item["additional_metadata"]) <= am.MAX_METADATA_BYTES
+    assert item["additional_metadata"]["provider"] == "agentmail"
+
+
+def test_long_message_ids_map_to_short_stable_ids_and_keep_reply_links() -> None:
+    parent_raw = "p" * 120 + "@example.com"
+    parent = am.message_to_item(msg(1, message_id=f"<{parent_raw}>"))
+    reply = am.message_to_item(msg(2, in_reply_to=f"<{parent_raw}>"))
+    assert len(parent["id"].encode()) <= am.MAX_ID_BYTES
+    assert parent["id"] == am.message_to_item(msg(1, message_id=f"<{parent_raw}>"))["id"]
+    assert parent["id"] in reply["relations"]["ids"]
+    assert parent["additional_metadata"]["message_id"] == parent_raw
+    short = am.message_to_item(msg(3))
+    assert short["id"] == "m3@example.com"
+
+
 def test_additional_metadata_stays_under_the_server_cap() -> None:
     big = msg(
         1,

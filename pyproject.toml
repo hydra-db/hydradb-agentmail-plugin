@@ -26,7 +26,11 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+# pytest 9.0.3 (tmpdir fix, CVE-2025-71176) needs Python 3.10 or later.
+test = [
+    "pytest>=9.0.3; python_version >= '3.10'",
+    "pytest>=8,<9; python_version < '3.10'",
+]
 
 [project.urls]
 Homepage = "https://hydradb.com"
