@@ -74,7 +74,8 @@ jobs:
   test:
     name: test the wheel (Python ${{ matrix.python }})
     needs: build
-    runs-on: ubuntu-latest
+    # setup-python has no Python 3.9 build for ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: true
       matrix:
