@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -392,14 +393,14 @@ def ingest_items(
             "type": (None, "knowledge"),
             "app_knowledge": (None, json.dumps(batch)),
         }
-        resp = _with_retry(
-            lambda: http.post(
-                f"{cfg.base_url}/context/ingest",
-                headers={"Authorization": f"Bearer {cfg.api_key}", "API-Version": "2"},
-                files=files,
-                timeout=30,
-            )
+        send = functools.partial(
+            http.post,
+            f"{cfg.base_url}/context/ingest",
+            headers={"Authorization": f"Bearer {cfg.api_key}", "API-Version": "2"},
+            files=files,
+            timeout=30,
         )
+        resp = _with_retry(send)
         body = resp.json()
         # API v2 puts the per-item results under "data".
         data = body.get("data") if isinstance(body.get("data"), dict) else body
