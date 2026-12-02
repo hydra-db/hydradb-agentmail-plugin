@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import importlib.metadata as md
+import json
+from typing import Any
+
+import pytest
+import requests
+from conftest import FakeSession, accepted, make_response, paged_inboxes
+
+import hydradb_agentmail as am
+
+AM_CFG = am.AgentMailConfig(api_key="am-key", base_url="http://agentmail.test/v0")
+HDB_CFG = am.HydraDBConfig(api_key="hdb-key", database="db1", collection="c1", base_url="http://hydradb.test")
+
+
+def msg(i: int, **extra: Any) -> dict[str, Any]:
+    base = {
+        "message_id": f"<m{i}@example.com>",
+        "inbox_id": "inbox0",
+        "thread_id": "t1",
+        "subject": f"Subject {i}",
+        "extracted_text": f"Body {i}",
+        "from": "Alice <alice@example.com>",
+        "to": ["bob@example.com"],
+        "timestamp": "2026-11-30T10:00:00Z",
+    }
+    base.update(extra)
+    return base
+
+
+# --- Packaging: the plugin must not own the `agentmail` import name. ---
+
+
+def test_package_does_not_install_a_top_level_agentmail_module() -> None:
+    files = md.files("hydradb-agentmail-plugin") or []
+    top_level = {f.parts[0] for f in files if not f.parts[0].endswith((".dist-info", ".egg-info"))}
+    assert not {name for name in top_level if name.split(".")[0] == "agentmail"}, top_level
+
+
+def test_console_script_points_at_the_namespaced_module() -> None:
+    scripts = {ep.name: ep.value for ep in md.distribution("hydradb-agentmail-plugin").entry_points}
+    assert scripts.get("agentmail-sync") == "hydradb_agentmail:main"
+
+
+def test_version_matches_the_installed_distribution() -> None:
+    assert am.__version__ == md.version("hydradb-agentmail-plugin")
+
+
+# --- AgentMail paging. ---
+
+
+def test_list_inboxes_follows_next_page_token_past_100() -> None:
+    http = FakeSession(get=paged_inboxes(150))
+    assert am.list_inboxes(AM_CFG, session=http) == [f"inbox{i}" for i in range(150)]
+    assert [p.get("page_token") for _, p in http.gets] == [None, "100"]
+
+
+def test_get_retry_after_as_http_date_falls_back_to_backoff(no_sleep: list[float]) -> None:
+    replies = iter([make_response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), make_response(200, {"inboxes": []})])
+    http = FakeSession(get=lambda url, params: next(replies))
+    assert am.list_inboxes(AM_CFG, session=http) == []
+    assert no_sleep == [1.0]
+
+
+# --- HydraDB ingest retries. ---
+
+
+def test_ingest_retries_429_and_5xx_and_honors_retry_after(no_sleep: list[float]) -> None:
+    replies = iter([make_response(503, headers={"Retry-After": "7"}), make_response(429), None])
+
+    def post(url: str, fields: dict[str, Any]) -> requests.Response:
+        reply = next(replies)
+        return reply if reply is not None else accepted(fields)
+
+    http = FakeSession(post=post)
+    assert am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http) == 1
+    assert len(http.posts) == 3
+    assert no_sleep == [7.0, 2.0]
+
+
+def test_ingest_retries_connection_errors(no_sleep: list[float]) -> None:
+    calls = {"n": 0}
+
+    def post(url: str, fields: dict[str, Any]) -> requests.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise requests.ConnectionError("reset by peer")
+        return accepted(fields)
+
+    assert am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=FakeSession(post=post)) == 1
+    assert calls["n"] == 2
+
+
+def test_ingest_gives_up_after_the_retry_budget(no_sleep: list[float]) -> None:
+    http = FakeSession(post=lambda url, fields: make_response(503, {"success": False}))
+    with pytest.raises(requests.HTTPError):
+        am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
+    assert len(http.posts) == am.MAX_RETRIES + 1
+
+
+def test_ingest_does_not_retry_a_400(no_sleep: list[float]) -> None:
+    http = FakeSession(post=lambda url, fields: make_response(400, {"success": False, "error": {"code": "INVALID_INPUT"}}))
+    with pytest.raises(requests.HTTPError):
+        am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
+    assert len(http.posts) == 1
+    assert no_sleep == []
+
+
+def test_ingest_counts_failed_items_in_the_v2_data_envelope() -> None:
+    def post(url: str, fields: dict[str, Any]) -> requests.Response:
+        items = json.loads(fields["app_knowledge"])
+        results = [{"id": items[0]["id"], "status": "queued"}, {"id": items[1]["id"], "status": "failed", "error_code": "X"}]
+        return make_response(202, {"success": True, "data": {"success_count": 1, "failed_count": 1, "results": results}})
+
+    items = [am.message_to_item(msg(1)), am.message_to_item(msg(2))]
+    assert am.ingest_items(HDB_CFG, items, session=FakeSession(post=post)) == 1
+
+
+def test_ingest_sends_scope_and_knowledge_fields() -> None:
+    http = FakeSession(post=lambda url, fields: accepted(fields))
+    am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
+    sent = http.posts[0]
+    assert sent["url"] == "http://hydradb.test/context/ingest"
+    assert sent["fields"]["tenant_id"] == "db1"
+    assert sent["fields"]["sub_tenant_id"] == "c1"
+    assert sent["fields"]["type"] == "knowledge"
+    assert json.loads(sent["fields"]["app_knowledge"])[0]["id"] == "m1@example.com"
+
+
+# --- Message mapping. ---
+
+
+def test_message_without_message_id_gets_a_stable_id() -> None:
+    m = msg(1, message_id=None, id=None)
+    first, second = am.message_to_item(dict(m)), am.message_to_item(dict(m))
+    assert first["id"] and first["id"] == second["id"]
+    assert first["id"].startswith("agentmail-")
+    other = am.message_to_item(msg(2, message_id=None, id=None))
+    assert other["id"] != first["id"]
+
+
+def test_additional_metadata_stays_under_the_server_cap() -> None:
+    big = msg(
+        1,
+        to=[f"person{i}@example.com" for i in range(200)],
+        cc=[f"Person {i} <cc{i}@example.com>" for i in range(200)],
+        attachments=[{"filename": f"file-{i}.pdf", "content_type": "application/pdf", "size": 1000} for i in range(50)],
+        labels=[f"label-{i}" for i in range(50)],
+    )
+    meta = am.message_to_item(big)["additional_metadata"]
+    assert am.metadata_size(meta) <= am.MAX_METADATA_BYTES
+    assert meta["provider"] == "agentmail"
+    assert meta["message_id"] == "m1@example.com"
+    assert meta["from"] == "Alice <alice@example.com>"
+    assert meta["to"].startswith("person0@example.com")
+
+
+def test_small_metadata_is_unchanged() -> None:
+    meta = am.message_to_item(msg(1))["additional_metadata"]
+    assert meta["to"] == "bob@example.com"
+    assert meta["from"] == "Alice <alice@example.com>"
+
+
+# --- sync() and the CLI. ---
+
+
+def test_sync_every_inbox_past_100_streams_batches() -> None:
+    def get(url: str, params: dict[str, Any]) -> requests.Response:
+        if url.endswith("/inboxes"):
+            return paged_inboxes(150)(url, params)
+        inbox = url.split("/")[-2]
+        return make_response(200, {"messages": [msg(1, inbox_id=inbox, message_id=f"<{inbox}@x>")]})
+
+    http = FakeSession(get=get, post=lambda url, fields: accepted(fields))
+    assert am.sync(AM_CFG, HDB_CFG, session=http) == 150
+    assert [len(json.loads(p["fields"]["app_knowledge"])) for p in http.posts] == [50, 50, 50]
+
+
+def test_cli_reads_base_urls_from_the_environment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_sync(agentmail: Any, hydradb: Any, inbox_id: Any = None, after: Any = None, **_: Any) -> int:
+        seen.update(agentmail=agentmail, hydradb=hydradb, inbox_id=inbox_id, after=after)
+        return 4
+
+    monkeypatch.setattr(am, "sync", fake_sync)
+    monkeypatch.setattr("sys.argv", ["agentmail-sync", "inbox9"])
+    for k, v in {
+        "AGENTMAIL_API_KEY": "a",
+        "HYDRADB_API_KEY": "h",
+        "HYDRADB_DATABASE": "db",
+        "HYDRADB_BASE_URL": "https://hydradb.internal/",
+        "AGENTMAIL_BASE_URL": "http://localhost:1234/v0",
+    }.items():
+        monkeypatch.setenv(k, v)
+    am.main()
+    assert seen["hydradb"].base_url == "https://hydradb.internal"
+    assert seen["agentmail"].base_url == "http://localhost:1234/v0"
+    assert seen["inbox_id"] == "inbox9"
+    assert "Synced 4 AgentMail messages from inbox9" in capsys.readouterr().out
+
+
+def test_cli_names_a_missing_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k in ("AGENTMAIL_API_KEY", "HYDRADB_API_KEY", "HYDRADB_DATABASE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AGENTMAIL_API_KEY", "a")
+    monkeypatch.setattr("sys.argv", ["agentmail-sync"])
+    with pytest.raises(SystemExit) as exc:
+        am.main()
+    assert "HYDRADB_API_KEY" in str(exc.value)
