@@ -1,30 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "hydradb-agentmail-plugin"
-version = "0.1.0"
-description = "Sync AgentMail inbox email into HydraDB knowledge as app sources."
+version = "0.2.0"
+description = "Sync AgentMail inbox email into HydraDB as knowledge."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "HydraDB", email = "cloud@hydradb.com" }]
 keywords = ["hydradb", "agentmail", "email", "knowledge-graph", "rag", "memory"]
 dependencies = ["requests>=2.28"]
 classifiers = [
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
     "Topic :: Communications :: Email",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+# pytest 9.0.3 (tmpdir fix, CVE-2025-71176) needs Python 3.10 or later.
+test = [
+    "pytest>=9.0.3; python_version >= '3.10'",
+    "pytest>=8,<9; python_version < '3.10'",
+]
+
 [project.urls]
 Homepage = "https://hydradb.com"
 Repository = "https://github.com/hydra-db/hydradb-agentmail-plugin"
+Issues = "https://github.com/hydra-db/hydradb-agentmail-plugin/issues"
+Changelog = "https://github.com/hydra-db/hydradb-agentmail-plugin/blob/main/CHANGELOG.md"
 
 [project.scripts]
-agentmail-sync = "agentmail:main"
+agentmail-sync = "hydradb_agentmail:main"
 
-[tool.setuptools]
-py-modules = ["agentmail"]
-
-[tool.setuptools.package-dir]
-"" = "sync"
+[tool.setuptools.packages.find]
+where = ["src"]
