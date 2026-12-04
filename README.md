@@ -27,7 +27,12 @@ provides a native `thread_id`, so threads need no reconstruction.
 
 ## Quick start
 
+HydraDB ingest goes through the HydraDB TypeScript SDK, which runs on Node.js.
+Install Node.js 22 or later, then install the pinned SDK once per user. The
+HydraDB CrewAI, LangChain and Hermes plugins use the same install.
+
 ```bash
+npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@2.1.8
 pip install hydradb-agentmail-plugin
 
 export AGENTMAIL_API_KEY=...       # AgentMail API key
@@ -58,8 +63,8 @@ package uses `hydradb_agentmail`.
 - Sends messages to HydraDB in batches of 50 while it reads the inboxes, and
   logs the running total to stderr. If a later request fails, the batches before
   it are already stored.
-- Retries AgentMail reads and HydraDB ingest on HTTP 429, HTTP 5xx and
-  connection errors: up to 4 retries, with exponential backoff or the
+- Retries AgentMail reads and HydraDB ingest on HTTP 429, HTTP 5xx, timeouts
+  and connection errors: up to 4 retries, with exponential backoff or the
   `Retry-After` seconds (60 seconds at most). Other errors stop the sync.
 - Each item has a fixed id, so a re-sync updates items instead of adding copies.
   See [Field mapping](#field-mapping).
@@ -121,12 +126,16 @@ ingest_items(cfg, [message_to_item(message)])  # message: the webhook's message 
 
 - The `agentmail-sync` command and its environment variables do not change.
 - Change `from agentmail import ...` to `from hydradb_agentmail import ...`.
+- Install Node.js 22 and the HydraDB TypeScript SDK (see [Quick start](#quick-start)).
 - `pip install -U hydradb-agentmail-plugin` removes the old `agentmail.py`. If
   the AgentMail SDK is installed, it continues to work.
 
 See [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
+
+Install Node.js 22 and the SDK as in [Quick start](#quick-start). The tests run
+the real SDK against a local fake HydraDB server.
 
 ```bash
 pip install -e ".[test]"

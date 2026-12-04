@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import logging
 import os
+import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import requests
@@ -32,6 +34,47 @@ MAX_METADATA_BYTES = 1024
 MAX_ID_BYTES = 100
 MAX_RETRIES = 4
 MAX_RETRY_WAIT = 60.0
+INGEST_TIMEOUT_SECONDS = 30
+
+# HydraDB calls go through the HydraDB TypeScript SDK, run by Node. 2.1.8 keeps
+# the app_knowledge ingest field. The CrewAI, LangChain and Hermes plugins use
+# the same install.
+SDK_VERSION = "2.1.8"
+SDK_DIR = Path.home() / ".hydradb" / "python-plugins" / "node_modules" / "@hydradb" / "sdk"
+SDK_INSTALL = f'npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@{SDK_VERSION}'
+
+# One ingest call through the SDK. Reads {token, baseUrl, timeoutInSeconds,
+# request} on stdin and writes {data} or {error, status, retryAfter, transient}.
+# The SDK does not retry (maxRetries 0): ingest_items decides.
+_SDK_BRIDGE = r"""
+const { HydraDBClient, HydraDBTimeoutError, serialization } = require(process.argv[1]);
+const { readFileSync } = require("node:fs");
+const { token, baseUrl, timeoutInSeconds, request } = JSON.parse(readFileSync(0, "utf8"));
+const client = new HydraDBClient({ token, baseUrl, timeoutInSeconds, maxRetries: 0 });
+const message = (e, fallback) =>
+  typeof e?.message !== "string" ? fallback : typeof e.code === "string" ? `${e.code}: ${e.message}` : e.message;
+client.context.ingest(request).then(
+  (response) => {
+    const envelope = serialization.HandlerEnvelopeIngestionV2IngestResponse.jsonOrThrow(response, {
+      unrecognizedObjectKeys: "passthrough", allowUnrecognizedUnionMembers: true,
+      allowUnrecognizedEnumValues: true, skipValidation: true,
+    });
+    return envelope.success === true
+      ? { data: envelope.data ?? {} }
+      : { error: message(envelope.error, "HydraDB rejected the request") };
+  },
+  (error) => {
+    if (error instanceof HydraDBTimeoutError) return { error: "HydraDB request timed out", transient: true };
+    const status = Number.isInteger(error.statusCode) ? error.statusCode : undefined;
+    if (status === undefined) return { error: "HydraDB request failed", transient: true };
+    return {
+      error: message(error.body?.error, `HTTP ${status}`),
+      status,
+      retryAfter: error.rawResponse?.headers?.get?.("retry-after") ?? null,
+    };
+  },
+).then((out) => process.stdout.write(JSON.stringify(out), () => process.exit(0)));
+"""
 
 log = logging.getLogger("hydradb_agentmail")
 
@@ -54,6 +97,25 @@ class HydraDBConfig:
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
+
+
+class HydraDBError(RuntimeError):
+    """
+    A HydraDB ingest call failed.
+
+    status is the HTTP status (None when no response came back), retry_after
+    the Retry-After header, and transient is True for a timeout or a network error.
+    """
+
+    def __init__(self, message: str, status: int | None = None, retry_after: str | None = None, transient: bool = False):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+        self.transient = transient
+
+    @property
+    def retryable(self) -> bool:
+        return self.transient or self.status == 429 or (self.status or 0) >= 500
 
 
 def _agentmail_headers(cfg: AgentMailConfig) -> dict[str, str]:
@@ -402,56 +464,111 @@ def message_to_item(msg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sdk_ingest(cfg: HydraDBConfig, batch: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    Send one app-knowledge batch to HydraDB through the TypeScript SDK, once.
+
+    arg : cfg (HydraDBConfig) - HydraDB credentials and scope.
+    arg : batch (list of dict) - App-source items for one ingest request.
+    return : data (dict) - The `data` part of the ingest response.
+    """
+    node = shutil.which("node")
+    if not node:
+        raise HydraDBError("Node.js 22 or later is required to run the HydraDB TypeScript SDK")
+    try:
+        version = json.loads((SDK_DIR / "package.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        version = None
+    if version != SDK_VERSION:
+        raise HydraDBError(f"Install the HydraDB TypeScript SDK with: {SDK_INSTALL}")
+    payload = {
+        "token": cfg.api_key,
+        "baseUrl": cfg.base_url,
+        "timeoutInSeconds": INGEST_TIMEOUT_SECONDS,
+        "request": {
+            "database": cfg.database,
+            "collection": cfg.collection or None,
+            "type": "knowledge",
+            "appKnowledge": json.dumps(batch),
+        },
+    }
+    try:
+        result = subprocess.run(
+            [node, "-e", _SDK_BRIDGE, str(SDK_DIR)],
+            input=json.dumps(payload),
+            text=True,
+            encoding="utf-8",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=INGEST_TIMEOUT_SECONDS + 5,
+            check=True,
+        )
+        out = json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        raise HydraDBError("HydraDB request timed out", transient=True) from None
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        raise HydraDBError("HydraDB SDK bridge failed") from None
+    if "error" in out:
+        raise HydraDBError(
+            str(out["error"]).replace(cfg.api_key, "[redacted]"),
+            status=out.get("status"),
+            retry_after=out.get("retryAfter"),
+            transient=bool(out.get("transient")),
+        )
+    return out.get("data") or {}
+
+
+def _ingest_with_retry(cfg: HydraDBConfig, batch: list[dict[str, Any]], retries: int = MAX_RETRIES) -> dict[str, Any]:
+    """
+    Send one batch, backing off on 429, 5xx, timeouts and network errors.
+
+    Any other error is raised at once. Items keep their ids, so a resent batch
+    updates the same items.
+
+    arg : cfg (HydraDBConfig) - HydraDB credentials and scope.
+    arg : batch (list of dict) - App-source items for one ingest request.
+    arg : retries (int) - Maximum number of retries after the first try.
+    return : data (dict) - The `data` part of the ingest response.
+    """
+    for attempt in range(retries + 1):
+        try:
+            return _sdk_ingest(cfg, batch)
+        except HydraDBError as err:
+            if not err.retryable or attempt == retries:
+                raise
+            time.sleep(_retry_wait(err.retry_after, attempt))
+    raise RuntimeError("unreachable")
+
+
 def ingest_items(
     cfg: HydraDBConfig,
     items: list[dict[str, Any]],
     batch_size: int = 50,
-    session: requests.Session | None = None,
 ) -> int:
     """
     Ingest app-knowledge items into HydraDB in batches.
 
-    A batch that gets 429, 5xx or a connection error is sent again with
-    backoff (Retry-After is used when the server sends it). Items keep their
-    ids, so a resent batch updates the same items.
+    A batch that gets 429, 5xx, a timeout or a network error is sent again
+    with backoff (Retry-After is used when the server sends it). Items keep
+    their ids, so a resent batch updates the same items.
 
     arg : cfg (HydraDBConfig) - HydraDB credentials and scope.
     arg : items (list of dict) - App-source items to store.
     arg : batch_size (int) - Items per ingest request.
-    arg : session (requests.Session or None) - Optional reused session.
     return : sent (int) - Number of items accepted for ingestion.
     """
-    http = session or requests.Session()
     sent = 0
     for start in range(0, len(items), batch_size):
         batch = items[start : start + batch_size]
-        files = {
-            "tenant_id": (None, cfg.database),
-            "sub_tenant_id": (None, cfg.collection),
-            "type": (None, "knowledge"),
-            "app_knowledge": (None, json.dumps(batch)),
-        }
-        send = functools.partial(
-            http.post,
-            f"{cfg.base_url}/context/ingest",
-            headers={"Authorization": f"Bearer {cfg.api_key}", "API-Version": "2"},
-            files=files,
-            timeout=30,
-        )
-        resp = _with_retry(send)
-        body = resp.json()
-        # API v2 puts the per-item results under "data".
-        data = body.get("data") if isinstance(body.get("data"), dict) else body
+        data = _ingest_with_retry(cfg, batch)
         results = data.get("results")
         if isinstance(results, list) and results:
             failed = [r for r in results if r.get("status") == "failed" or r.get("error") or r.get("error_code")]
             sent += len(batch) - len(failed)
             for r in failed:
                 log.warning("HydraDB ingest skipped %s: %s", r.get("id"), r.get("error") or r.get("error_code"))
-        elif body.get("success", False):
-            sent += len(batch)
         else:
-            raise RuntimeError(f"HydraDB ingest failed: {body.get('error')}")
+            sent += len(batch)
     return sent
 
 
@@ -492,11 +609,11 @@ def sync(
                     msg = get_message(agentmail, ibx, mid, session=http)
             pending.append(message_to_item(msg))
             if len(pending) >= batch_size:
-                synced += ingest_items(hydradb, pending, batch_size, session=http)
+                synced += ingest_items(hydradb, pending, batch_size)
                 pending = []
                 log.info("Synced %d messages so far.", synced)
     if pending:
-        synced += ingest_items(hydradb, pending, batch_size, session=http)
+        synced += ingest_items(hydradb, pending, batch_size)
     return synced
 
 

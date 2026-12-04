@@ -6,12 +6,11 @@ from typing import Any
 
 import pytest
 import requests
-from conftest import FakeSession, accepted, make_response, paged_inboxes
+from conftest import FakeHydraDB, FakeSession, error, make_response, paged_inboxes
 
 import hydradb_agentmail as am
 
 AM_CFG = am.AgentMailConfig(api_key="am-key", base_url="http://agentmail.test/v0")
-HDB_CFG = am.HydraDBConfig(api_key="hdb-key", database="db1", collection="c1", base_url="http://hydradb.test")
 
 
 def msg(i: int, **extra: Any) -> dict[str, Any]:
@@ -63,69 +62,85 @@ def test_get_retry_after_as_http_date_falls_back_to_backoff(no_sleep: list[float
     assert no_sleep == [1.0]
 
 
-# --- HydraDB ingest retries. ---
+# --- HydraDB ingest through the TypeScript SDK. ---
 
 
-def test_ingest_retries_429_and_5xx_and_honors_retry_after(no_sleep: list[float]) -> None:
-    replies = iter([make_response(503, headers={"Retry-After": "7"}), make_response(429), None])
+@pytest.fixture
+def hdb(hydradb: FakeHydraDB) -> am.HydraDBConfig:
+    return am.HydraDBConfig(api_key="hk-secret", database="db1", collection="c1", base_url=hydradb.url)
 
-    def post(url: str, fields: dict[str, Any]) -> requests.Response:
-        reply = next(replies)
-        return reply if reply is not None else accepted(fields)
 
-    http = FakeSession(post=post)
-    assert am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http) == 1
-    assert len(http.posts) == 3
+def test_ingest_sends_scope_and_knowledge_fields(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
+    am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    call = hydradb.calls[0]
+    assert call["path"] == "/context/ingest"
+    assert call["auth"] == "Bearer hk-secret"
+    assert call["fields"]["database"] == "db1"
+    assert call["fields"]["collection"] == "c1"
+    assert call["fields"]["type"] == "knowledge"
+    assert hydradb.sent()[0]["id"] == "m1@example.com"
+
+
+def test_ingest_retries_429_and_5xx_and_honors_retry_after(hydradb: FakeHydraDB, hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
+    hydradb.replies = [error(503, {"Retry-After": "7"}), error(429)]
+    assert am.ingest_items(hdb, [am.message_to_item(msg(1))]) == 1
+    assert len(hydradb.calls) == 3
     assert no_sleep == [7.0, 2.0]
 
 
-def test_ingest_retries_connection_errors(no_sleep: list[float]) -> None:
-    calls = {"n": 0}
-
-    def post(url: str, fields: dict[str, Any]) -> requests.Response:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise requests.ConnectionError("reset by peer")
-        return accepted(fields)
-
-    assert am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=FakeSession(post=post)) == 1
-    assert calls["n"] == 2
+def test_ingest_retries_a_dropped_connection_with_the_same_batch(hydradb: FakeHydraDB, hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
+    hydradb.replies = ["drop"]
+    assert am.ingest_items(hdb, [am.message_to_item(msg(1))]) == 1
+    assert len(hydradb.calls) == 2 and hydradb.sent(0) == hydradb.sent(1)
 
 
-def test_ingest_gives_up_after_the_retry_budget(no_sleep: list[float]) -> None:
-    http = FakeSession(post=lambda url, fields: make_response(503, {"success": False}))
-    with pytest.raises(requests.HTTPError):
-        am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
-    assert len(http.posts) == am.MAX_RETRIES + 1
+def test_ingest_retries_when_nothing_listens(hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
+    hdb.base_url = "http://127.0.0.1:9"
+    with pytest.raises(am.HydraDBError) as exc:
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    assert exc.value.transient and len(no_sleep) == am.MAX_RETRIES
 
 
-def test_ingest_does_not_retry_a_400(no_sleep: list[float]) -> None:
-    http = FakeSession(post=lambda url, fields: make_response(400, {"success": False, "error": {"code": "INVALID_INPUT"}}))
-    with pytest.raises(requests.HTTPError):
-        am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
-    assert len(http.posts) == 1
+def test_ingest_gives_up_after_the_retry_budget(hydradb: FakeHydraDB, hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
+    hydradb.replies = [error(503)] * (am.MAX_RETRIES + 1)
+    with pytest.raises(am.HydraDBError) as exc:
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    assert exc.value.status == 503
+    assert len(hydradb.calls) == am.MAX_RETRIES + 1
+
+
+def test_ingest_does_not_retry_a_400(hydradb: FakeHydraDB, hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
+    hydradb.replies = [error(400, code="INVALID_INPUT")]
+    with pytest.raises(am.HydraDBError, match="INVALID_INPUT"):
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    assert len(hydradb.calls) == 1
     assert no_sleep == []
 
 
-def test_ingest_counts_failed_items_in_the_v2_data_envelope() -> None:
-    def post(url: str, fields: dict[str, Any]) -> requests.Response:
-        items = json.loads(fields["app_knowledge"])
-        results = [{"id": items[0]["id"], "status": "queued"}, {"id": items[1]["id"], "status": "failed", "error_code": "X"}]
-        return make_response(202, {"success": True, "data": {"success_count": 1, "failed_count": 1, "results": results}})
+def test_errors_never_echo_the_api_key(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
+    hydradb.replies = [(401, {"success": False, "error": {"code": "UNAUTHORIZED", "message": "bad key hk-secret"}}, {})]
+    with pytest.raises(am.HydraDBError) as exc:
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    assert "hk-secret" not in str(exc.value) and "[redacted]" in str(exc.value)
 
+
+def test_missing_sdk_names_the_install_command(monkeypatch: pytest.MonkeyPatch, hdb: am.HydraDBConfig, tmp_path: Any) -> None:
+    monkeypatch.setattr(am, "SDK_DIR", tmp_path)
+    with pytest.raises(am.HydraDBError, match="npm install --prefix"):
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+
+
+def test_missing_node_is_reported(monkeypatch: pytest.MonkeyPatch, hdb: am.HydraDBConfig) -> None:
+    monkeypatch.setattr(am.shutil, "which", lambda name: None)
+    with pytest.raises(am.HydraDBError, match="Node.js 22"):
+        am.ingest_items(hdb, [am.message_to_item(msg(1))])
+
+
+def test_ingest_counts_failed_items_in_the_v2_data_envelope(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
     items = [am.message_to_item(msg(1)), am.message_to_item(msg(2))]
-    assert am.ingest_items(HDB_CFG, items, session=FakeSession(post=post)) == 1
-
-
-def test_ingest_sends_scope_and_knowledge_fields() -> None:
-    http = FakeSession(post=lambda url, fields: accepted(fields))
-    am.ingest_items(HDB_CFG, [am.message_to_item(msg(1))], session=http)
-    sent = http.posts[0]
-    assert sent["url"] == "http://hydradb.test/context/ingest"
-    assert sent["fields"]["tenant_id"] == "db1"
-    assert sent["fields"]["sub_tenant_id"] == "c1"
-    assert sent["fields"]["type"] == "knowledge"
-    assert json.loads(sent["fields"]["app_knowledge"])[0]["id"] == "m1@example.com"
+    results = [{"id": items[0]["id"], "status": "queued"}, {"id": items[1]["id"], "status": "failed", "error_code": "X"}]
+    hydradb.replies = [(202, {"success": True, "data": {"success_count": 1, "failed_count": 1, "results": results}}, {})]
+    assert am.ingest_items(hdb, items) == 1
 
 
 # --- Message mapping. ---
@@ -217,16 +232,16 @@ def test_small_metadata_is_unchanged() -> None:
 # --- sync() and the CLI. ---
 
 
-def test_sync_every_inbox_past_100_streams_batches() -> None:
+def test_sync_every_inbox_past_100_streams_batches(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
     def get(url: str, params: dict[str, Any]) -> requests.Response:
         if url.endswith("/inboxes"):
             return paged_inboxes(150)(url, params)
         inbox = url.split("/")[-2]
         return make_response(200, {"messages": [msg(1, inbox_id=inbox, message_id=f"<{inbox}@x>")]})
 
-    http = FakeSession(get=get, post=lambda url, fields: accepted(fields))
-    assert am.sync(AM_CFG, HDB_CFG, session=http) == 150
-    assert [len(json.loads(p["fields"]["app_knowledge"])) for p in http.posts] == [50, 50, 50]
+    http = FakeSession(get=get)
+    assert am.sync(AM_CFG, hdb, session=http) == 150
+    assert [len(hydradb.sent(i)) for i in range(len(hydradb.calls))] == [50, 50, 50]
 
 
 def test_cli_reads_base_urls_from_the_environment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

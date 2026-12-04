@@ -2,7 +2,15 @@
 
 ## 0.2.0
 
-Breaking change: the Python module is now `hydradb_agentmail`.
+Breaking changes: the Python module is now `hydradb_agentmail`, and HydraDB
+ingest now needs Node.js 22 and the HydraDB TypeScript SDK.
+
+- HydraDB ingest goes through the HydraDB TypeScript SDK (`@hydradb/sdk` 2.1.8),
+  like the CrewAI, LangChain and Hermes plugins. Install Node.js 22 or later and
+  run `npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@2.1.8`
+  once. `ingest_items` no longer takes a `session` argument. Errors raise
+  `HydraDBError` (with `status`, `retry_after` and `transient`) instead of
+  `requests.HTTPError`.
 
 - The package installed a top-level module named `agentmail`. That is the
   import name of the official AgentMail Python SDK, so with both installed,
