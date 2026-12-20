@@ -81,6 +81,13 @@ def test_ingest_sends_scope_and_knowledge_fields(hydradb: FakeHydraDB, hdb: am.H
     assert hydradb.sent()[0]["id"] == "m1@example.com"
 
 
+def test_ingest_names_the_plugin_and_its_version(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
+    from importlib.metadata import version
+
+    am.ingest_items(hdb, [am.message_to_item(msg(1))])
+    assert hydradb.calls[0]["client"] == f"hydradb-agentmail-plugin/{version('hydradb-agentmail-plugin')}"
+
+
 def test_ingest_retries_429_and_5xx_and_honors_retry_after(hydradb: FakeHydraDB, hdb: am.HydraDBConfig, no_sleep: list[float]) -> None:
     hydradb.replies = [error(503, {"Retry-After": "7"}), error(429)]
     assert am.ingest_items(hdb, [am.message_to_item(msg(1))]) == 1

@@ -36,6 +36,8 @@ ingest now needs Node.js 22 and the HydraDB TypeScript SDK.
 - New environment variables: `HYDRADB_BASE_URL`, `AGENTMAIL_BASE_URL`.
 - A missing required environment variable now gives a clear message.
 - `python -m hydradb_agentmail` runs the sync.
+- Each HydraDB request sends `X-HydraDB-Client: hydradb-agentmail-plugin/<version>`,
+  so HydraDB counts it as plugin traffic.
 
 ## 0.1.0
 
