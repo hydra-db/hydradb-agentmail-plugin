@@ -91,7 +91,9 @@ class FakeHydraDB:
                     b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body
                 )
                 fields = {p.get_param("name", header="content-disposition"): p.get_content() for p in msg.iter_parts()}
-                fake.calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "fields": fields})
+                fake.calls.append(
+                    {"path": self.path, "auth": self.headers.get("Authorization"), "client": self.headers.get("X-HydraDB-Client"), "fields": fields}
+                )
                 reply = fake.replies.pop(0) if fake.replies else "accept"
                 if reply == "drop":  # close the connection without an answer
                     self.connection.shutdown(socket.SHUT_RDWR)
