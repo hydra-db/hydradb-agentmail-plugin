@@ -27,13 +27,19 @@ provides a native `thread_id`, so threads need no reconstruction.
 
 ## Quick start
 
+> **Release status.** This README is for version 0.2.0. Version 0.2.0 is not
+> on PyPI yet. `pip install hydradb-agentmail-plugin` installs 0.1.0. In 0.1.0
+> the Python module is `agentmail` (the same import name as the AgentMail SDK),
+> so `python -m hydradb_agentmail` and `from hydradb_agentmail import ...` fail.
+> Until 0.2.0 is on PyPI, install from GitHub as shown below.
+
 HydraDB ingest goes through the HydraDB TypeScript SDK, which runs on Node.js.
 Install Node.js 22 or later, then install the pinned SDK once per user. The
 HydraDB CrewAI, LangChain and Hermes plugins use the same install.
 
 ```bash
 npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@2.1.8
-pip install hydradb-agentmail-plugin
+pip install "hydradb-agentmail-plugin @ git+https://github.com/hydra-db/hydradb-agentmail-plugin.git@main"
 
 export AGENTMAIL_API_KEY=...       # AgentMail API key
 export HYDRADB_API_KEY=...         # HydraDB API key
@@ -44,6 +50,9 @@ agentmail-sync <inbox_id>  # one inbox
 ```
 
 `python -m hydradb_agentmail` runs the same command.
+
+When 0.2.0 is on PyPI, `pip install "hydradb-agentmail-plugin>=0.2.0"`
+replaces the GitHub install.
 
 You can install this package next to the official AgentMail Python SDK
 (`pip install agentmail`). The SDK owns the `agentmail` import name. This
@@ -127,8 +136,10 @@ ingest_items(cfg, [message_to_item(message)])  # message: the webhook's message 
 - The `agentmail-sync` command and its environment variables do not change.
 - Change `from agentmail import ...` to `from hydradb_agentmail import ...`.
 - Install Node.js 22 and the HydraDB TypeScript SDK (see [Quick start](#quick-start)).
-- `pip install -U hydradb-agentmail-plugin` removes the old `agentmail.py`. If
-  the AgentMail SDK is installed, it continues to work.
+- Installing 0.2.0 over 0.1.x removes the old `agentmail.py`. If the AgentMail
+  SDK is installed, it continues to work. Until 0.2.0 is on PyPI,
+  `pip install -U hydradb-agentmail-plugin` keeps 0.1.0; use the GitHub install
+  from [Quick start](#quick-start).
 
 See [CHANGELOG.md](CHANGELOG.md).
 

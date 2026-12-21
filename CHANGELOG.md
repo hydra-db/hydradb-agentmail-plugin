@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.2.0 (not released: not on PyPI yet)
 
 Breaking changes: the Python module is now `hydradb_agentmail`, and HydraDB
 ingest now needs Node.js 22 and the HydraDB TypeScript SDK.
