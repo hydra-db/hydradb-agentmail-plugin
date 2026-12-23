@@ -251,6 +251,26 @@ def test_sync_every_inbox_past_100_streams_batches(hydradb: FakeHydraDB, hdb: am
     assert [len(hydradb.sent(i)) for i in range(len(hydradb.calls))] == [50, 50, 50]
 
 
+def test_one_email_in_two_inboxes_is_sent_once(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
+    def get(url: str, params: dict[str, Any]) -> requests.Response:
+        if url.endswith("/inboxes"):
+            return paged_inboxes(2)(url, params)
+        inbox = url.split("/")[-2]
+        return make_response(200, {"messages": [msg(1, inbox_id=inbox, message_id="<both@x>"), msg(2, inbox_id=inbox, message_id=f"<{inbox}@x>")]})
+
+    assert am.sync(AM_CFG, hdb, session=FakeSession(get=get)) == 3
+    ids = [item["id"] for item in hydradb.sent()]
+    assert len(ids) == len(set(ids)) == 3
+
+
+def test_items_without_an_id_are_all_sent(monkeypatch: pytest.MonkeyPatch, hdb: am.HydraDBConfig) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(am, "_sdk_ingest", lambda cfg, batch: sent.extend(batch) or {})
+    item = {"title": "a"}
+    assert am.ingest_items(hdb, [item, item, {"title": "b"}]) == 3
+    assert [item["title"] for item in sent] == ["a", "a", "b"]
+
+
 def test_cli_reads_base_urls_from_the_environment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     seen: dict[str, Any] = {}
 

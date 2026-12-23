@@ -553,7 +553,8 @@ def ingest_items(
 
     A batch that gets 429, 5xx, a timeout or a network error is sent again
     with backoff (Retry-After is used when the server sends it). Items keep
-    their ids, so a resent batch updates the same items.
+    their ids, so a resent batch updates the same items. Items with the same
+    id in one batch are sent once.
 
     arg : cfg (HydraDBConfig) - HydraDB credentials and scope.
     arg : items (list of dict) - App-source items to store.
@@ -562,7 +563,9 @@ def ingest_items(
     """
     sent = 0
     for start in range(0, len(items), batch_size):
-        batch = items[start : start + batch_size]
+        # One email in two inboxes gives two items with the same id. HydraDB
+        # keeps one item for each id, so send only the last copy.
+        batch = list({item.get("id") or n: item for n, item in enumerate(items[start : start + batch_size])}.values())
         data = _ingest_with_retry(cfg, batch)
         results = data.get("results")
         if isinstance(results, list) and results:

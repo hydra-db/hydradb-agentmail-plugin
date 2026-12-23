@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An email that is in two inboxes is sent once for each batch. Before, the
+  batch had two items with the same id, and HydraDB kept only one of them.
+
 ## 0.2.0
 
 Breaking changes: the Python module is now `hydradb_agentmail`, and HydraDB
