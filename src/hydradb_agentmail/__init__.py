@@ -565,7 +565,7 @@ def ingest_items(
     for start in range(0, len(items), batch_size):
         # One email in two inboxes gives two items with the same id. HydraDB
         # keeps one item for each id, so send only the last copy.
-        batch = list({item.get("id") or id(item): item for item in items[start : start + batch_size]}.values())
+        batch = list({item.get("id") or n: item for n, item in enumerate(items[start : start + batch_size])}.values())
         data = _ingest_with_retry(cfg, batch)
         results = data.get("results")
         if isinstance(results, list) and results:

@@ -266,8 +266,9 @@ def test_one_email_in_two_inboxes_is_sent_once(hydradb: FakeHydraDB, hdb: am.Hyd
 def test_items_without_an_id_are_all_sent(monkeypatch: pytest.MonkeyPatch, hdb: am.HydraDBConfig) -> None:
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(am, "_sdk_ingest", lambda cfg, batch: sent.extend(batch) or {})
-    assert am.ingest_items(hdb, [{"title": "a"}, {"title": "b"}]) == 2
-    assert [item["title"] for item in sent] == ["a", "b"]
+    item = {"title": "a"}
+    assert am.ingest_items(hdb, [item, item, {"title": "b"}]) == 3
+    assert [item["title"] for item in sent] == ["a", "a", "b"]
 
 
 def test_cli_reads_base_urls_from_the_environment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
