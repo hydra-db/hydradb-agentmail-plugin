@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import quote
 
 import requests
 
@@ -248,7 +249,7 @@ def fetch_messages(
     return : messages (iterable of dict) - One message at a time.
     """
     http = session or requests.Session()
-    url = f"{cfg.base_url}/inboxes/{inbox_id}/messages"
+    url = f"{cfg.base_url}/inboxes/{quote(inbox_id, safe='')}/messages"
     params: dict[str, Any] = {"limit": 100}
     if after:
         params["after"] = after
@@ -283,7 +284,7 @@ def get_message(
     http = session or requests.Session()
     resp = _get_with_retry(
         http,
-        f"{cfg.base_url}/inboxes/{inbox_id}/messages/{message_id}",
+        f"{cfg.base_url}/inboxes/{quote(inbox_id, safe='')}/messages/{quote(message_id, safe='')}",
         _agentmail_headers(cfg),
         None,
     )

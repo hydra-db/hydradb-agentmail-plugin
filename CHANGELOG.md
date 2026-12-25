@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Inbox and message ids are encoded in AgentMail URLs. Before, a message id
+  with `/`, `?` or `#` gave a 404 and stopped the sync.
+
 ## 0.2.0
 
 Breaking changes: the Python module is now `hydradb_agentmail`, and HydraDB
