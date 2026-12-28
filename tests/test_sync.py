@@ -283,3 +283,14 @@ def test_cli_names_a_missing_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as exc:
         am.main()
     assert "HYDRADB_API_KEY" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("sdk_version", "supported"),
+    [("2.1.8", True), ("2.1.11", True), ("2.2.0", True), ("2.10.0", True)]
+    + [(v, False) for v in ("2.1.7", "2.1.9", "2.1.10", "3.0.0", "2.2.0-beta.1", None)],
+)
+def test_supported_sdk_versions(sdk_version, supported):
+    from hydradb_agentmail import _sdk_supported
+
+    assert _sdk_supported(sdk_version) is supported
