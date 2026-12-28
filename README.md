@@ -28,11 +28,11 @@ provides a native `thread_id`, so threads need no reconstruction.
 ## Quick start
 
 HydraDB ingest goes through the HydraDB TypeScript SDK, which runs on Node.js.
-Install Node.js 22 or later, then install the pinned SDK once per user. The
+Install Node.js 22 or later, then install the SDK once per user. The
 HydraDB CrewAI, LangChain and Hermes plugins use the same install.
 
 ```bash
-npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@2.1.8
+npm install --prefix "$HOME/.hydradb/python-plugins" --save-exact @hydradb/sdk@2.1.11
 pip install hydradb-agentmail-plugin
 
 export AGENTMAIL_API_KEY=...       # AgentMail API key
@@ -42,6 +42,11 @@ export HYDRADB_DATABASE=...        # target database
 agentmail-sync             # every inbox
 agentmail-sync <inbox_id>  # one inbox
 ```
+
+The plugin accepts 2.1.11 or a later 2.x version of the SDK, and 2.1.8. It refuses
+2.1.9, which drops the `app_knowledge` ingest field.
+Before you move an existing 2.1.8 install to 2.1.11, upgrade every HydraDB
+Python plugin that shares it: older plugin releases start only with 2.1.8.
 
 `python -m hydradb_agentmail` runs the same command.
 

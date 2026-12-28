@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Accepts `@hydradb/sdk` 2.1.11 and later 2.x versions. 0.2.0 started only with
+  2.1.8, which still works. 2.1.9 is refused, because it drops the
+  `app_knowledge` ingest field. The install command now names 2.1.11.
+- Sends the plugin name and version in the `X-HydraDB-Client` header.
+
 ## 0.2.0
 
 Breaking changes: the Python module is now `hydradb_agentmail`, and HydraDB
