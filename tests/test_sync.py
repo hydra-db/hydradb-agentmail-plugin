@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.metadata as md
 import json
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import pytest
 import requests
@@ -60,6 +61,40 @@ def test_get_retry_after_as_http_date_falls_back_to_backoff(no_sleep: list[float
     http = FakeSession(get=lambda url, params: next(replies))
     assert am.list_inboxes(AM_CFG, session=http) == []
     assert no_sleep == [1.0]
+
+
+# --- AgentMail ids in the URL path. ---
+
+ODD_IDS = ["<a/b@example.com>", "<a?b@example.com>", "<a#b@example.com>", "<a%2Fb@example.com>"]
+
+
+def path_ids(url: str) -> list[str]:
+    """The decoded path parts after /inboxes, from the URL that requests puts on the wire."""
+    path = urlsplit(requests.Request("GET", url).prepare().url).path
+    return [unquote(part) for part in path.split("/")[3:]]
+
+
+@pytest.mark.parametrize("odd_id", ODD_IDS)
+def test_inbox_and_message_ids_stay_one_path_segment(odd_id: str) -> None:
+    http = FakeSession(get=lambda url, params: make_response(200, {"messages": []}))
+    list(am.fetch_messages(AM_CFG, odd_id, session=http))
+    am.get_message(AM_CFG, odd_id, odd_id, session=http)
+    assert [path_ids(url) for url, _ in http.gets] == [[odd_id, "messages"], [odd_id, "messages", odd_id]]
+
+
+def test_sync_fetches_messages_with_reserved_characters_in_the_id(hydradb: FakeHydraDB, hdb: am.HydraDBConfig) -> None:
+    messages = {m["message_id"]: m for m in [msg(1), *(msg(i, message_id=v) for i, v in enumerate(ODD_IDS, 2)), msg(9)]}
+
+    def get(url: str, params: dict[str, Any]) -> requests.Response:
+        parts = path_ids(url)
+        if parts == ["inbox0", "messages"]:
+            return make_response(200, {"messages": [{**m, "extracted_text": None} for m in messages.values()]})
+        if len(parts) == 3 and parts[2] in messages:
+            return make_response(200, messages[parts[2]])
+        return make_response(404)
+
+    assert am.sync(AM_CFG, hdb, inbox_id="inbox0", session=FakeSession(get=get)) == len(messages)
+    assert [item["id"] for item in hydradb.sent()] == [message_id.strip("<>") for message_id in messages]
 
 
 # --- HydraDB ingest through the TypeScript SDK. ---

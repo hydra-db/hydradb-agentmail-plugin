@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Inbox and message ids are encoded in AgentMail URLs. Before, a message id
+  with `/`, `?` or `#` gave a 404 and stopped the sync.
+
 ## 0.2.1
 
 - Accepts `@hydradb/sdk` 2.1.11 and later 2.x versions. 0.2.0 started only with
